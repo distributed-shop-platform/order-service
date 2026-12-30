@@ -1,0 +1,254 @@
+# SPEC: Order Service
+
+## 1. Objetivo
+
+Implementar `order-service` para gestionar pedidos y coordinar su procesamiento mediante **Saga Orchestration**, utilizando Spring Boot, PostgreSQL y Apache Kafka.
+
+Responsabilidades:
+- Recibir y validar pedidos.
+- Persistir pedidos y estados.
+- Iniciar y coordinar la Saga.
+- Publicar comandos mediante el patrón Transactional Outbox.
+- Procesar respuestas de los servicios participantes.
+- Coordinar compensaciones ante fallos.
+
+No gestionar directamente inventario, pagos ni envíos.
+
+## 2. Stack tecnológico
+
+- Java: versión configurada en el proyecto.
+- Spring Boot.
+- Spring Web.
+- Spring Data JPA.
+- PostgreSQL.
+- Spring for Apache Kafka.
+- Spring Boot Actuator.
+- Maven.
+- Debezium PostgreSQL Connector, ejecutado mediante Kafka Connect en la infraestructura compartida.
+
+Respetar las versiones existentes y evitar dependencias innecesarias.
+
+## 3. Arquitectura
+
+Mantener una arquitectura organizada por responsabilidades:
+
+- `order.api`: controllers y DTOs HTTP.
+- `order.application`: casos de uso.
+- `order.domain`: agregados, reglas y estados.
+- `order.infrastructure.persistence`: persistencia.
+- `saga.application`: coordinación de la Saga.
+- `saga.domain`: estados y transiciones.
+- `messaging.command`: contratos de comandos.
+- `messaging.event`: contratos de eventos.
+- `messaging.infrastructure`: contratos y configuración de integración de mensajería.
+
+Mantener el dominio independiente de Spring, JPA y Kafka.
+
+Evitar abstracciones innecesarias.
+
+## 4. Dominio
+
+Conceptos principales:
+
+- `Order`: agregado raíz.
+- `OrderItem`: producto y cantidad.
+- `OrderStatus`: PENDING, CONFIRMED, CANCELLED.
+- `SagaState`: estado persistido del proceso.
+- `SagaStep`: etapa actual.
+
+El estado comercial del pedido debe estar separado del estado interno de la Saga.
+
+Cada pedido tendrá una Saga asociada.
+
+## 5. API REST
+
+Implementar inicialmente:
+
+- `POST /api/orders`: crear pedido.
+- `GET /api/orders/{id}`: consultar pedido.
+
+La creación debe:
+
+1. Validar los datos recibidos.
+2. Crear el pedido en estado PENDING.
+3. Inicializar el estado de la Saga.
+4. Persistir pedido y mensaje Outbox en una única transacción PostgreSQL.
+5. Responder HTTP 202 Accepted con el identificador del pedido.
+
+El cliente no puede establecer directamente estados internos ni etapas de la Saga.
+
+## 6. Saga Orchestration
+
+Order Service será el orquestador central.
+
+Flujo:
+
+1. Crear pedido.
+2. Solicitar reserva de inventario.
+3. Recibir resultado de Inventory.
+4. Solicitar autorización de pago.
+5. Recibir resultado de Payment.
+6. Solicitar creación del envío.
+7. Recibir resultado de Shipping.
+8. Confirmar pedido.
+
+Ante fallos de negocio, coordinar las compensaciones correspondientes.
+
+La Saga debe persistirse y recuperarse después de reinicios. No implementar el flujo como una secuencia bloqueante de llamadas.
+
+Las transiciones deben ser explícitas y validar la etapa correspondiente.
+
+## 7. Mensajería y contratos
+
+Utilizar los topics existentes:
+
+- `inventory.commands`
+- `inventory.events`
+- `payment.commands`
+- `payment.events`
+- `shipping.commands`
+- `shipping.events`
+- `order.events`
+
+Los mensajes deben incluir:
+
+- `messageId`: identificador único.
+- `messageType`: tipo de comando o evento.
+- `schemaVersion`: versión del contrato.
+- `correlationId`: identificador de la Saga.
+- `causationId`: mensaje que originó el actual, cuando corresponda.
+- `occurredAt`: fecha y hora.
+- `payload`: datos específicos.
+
+Utilizar `orderId` como key Kafka para mantener los mensajes del mismo pedido en una misma partición.
+
+Diferenciar comandos de eventos.
+
+## 8. Transactional Outbox con Debezium
+
+Implementar el patrón Transactional Outbox utilizando **Debezium PostgreSQL Connector y Outbox Event Router SMT**.
+
+### Aplicación
+
+- Persistir pedido y registro Outbox en una misma transacción PostgreSQL.
+- No publicar directamente a Kafka desde el caso de uso.
+- No implementar un publisher que consulte periódicamente la tabla Outbox.
+- La aplicación es responsable de escribir los registros Outbox, no de transportarlos a Kafka.
+
+### Tabla Outbox
+
+Definir una estructura que permita almacenar como mínimo:
+
+- `id`: identificador único del mensaje.
+- `aggregatetype`: tipo de agregado.
+- `aggregateid`: identificador del agregado; será la key Kafka.
+- `type`: tipo de evento o comando.
+- `payload`: contenido del mensaje.
+
+Incluir los metadatos adicionales necesarios para conservar los contratos definidos en esta especificación.
+
+### Debezium
+
+Debezium debe:
+
+1. Capturar los cambios confirmados mediante PostgreSQL logical decoding.
+2. Utilizar un replication slot y el plugin `pgoutput`.
+3. Aplicar Outbox Event Router SMT.
+4. Transformar los registros de Outbox en mensajes Kafka.
+5. Publicarlos en el topic correspondiente.
+
+Configurar PostgreSQL con `wal_level=logical` y los recursos de replicación necesarios.
+
+Utilizar un usuario específico para Debezium, con permisos mínimos y privilegios de replicación. No utilizar superusuario.
+
+La configuración del conector debe filtrar la tabla Outbox y definir correctamente la correspondencia entre sus campos y los topics Kafka.
+
+No exponer mensajes internos de CDC como contratos de negocio para los consumidores.
+
+### Distribución entre repositorios
+
+**platform-infrastructure:**
+- Kafka.
+- Kafka Connect.
+- Imagen de Kafka Connect con el plugin Debezium.
+- Configuración de infraestructura compartida.
+
+**order-service:**
+- PostgreSQL propio.
+- Configuración de logical replication de PostgreSQL.
+- Esquema y migraciones de la tabla Outbox.
+- Configuración específica del conector de Order Service.
+
+Kafka Connect y Debezium se ejecutarán como contenedores independientes. No deben instalarse dentro del contenedor PostgreSQL.
+
+## 9. Inbox e idempotencia
+
+Preparar el procesamiento entrante mediante Inbox:
+
+- Registrar identificadores de mensajes procesados.
+- Evitar procesar dos veces el mismo mensaje.
+- Utilizar una restricción de unicidad sobre el identificador del mensaje.
+- Guardar el registro Inbox y los cambios de negocio en una misma transacción.
+
+No asumir entrega exactamente una vez de extremo a extremo.
+
+## 10. Errores y resiliencia
+
+- Diferenciar errores de negocio y errores técnicos.
+- No avanzar la Saga ante eventos inválidos o inesperados.
+- Incorporar reintentos y Dead Letter Topics para consumidores.
+- No descartar silenciosamente mensajes.
+- Registrar errores con información de correlación.
+- Evitar datos sensibles en logs.
+- Contemplar recuperación del conector y persistencia de su estado.
+
+## 11. Alcance de la primera implementación
+
+Implementar inicialmente:
+
+1. Modelo de dominio y estados.
+2. Persistencia PostgreSQL.
+3. API de creación y consulta.
+4. Tabla Outbox.
+5. Integración de Debezium y Kafka Connect.
+6. Publicación del comando `ReserveStock` en `inventory.commands`.
+7. Persistencia del estado inicial de la Saga.
+
+No implementar todavía:
+
+- InventoryEventConsumer.
+- Payment y Shipping.
+- Compensaciones completas.
+- Dashboard.
+- Kubernetes.
+- Observabilidad avanzada.
+
+Estas funcionalidades se incorporarán incrementalmente.
+
+## 12. Calidad y pruebas
+
+Incluir:
+
+- Tests unitarios de dominio y transiciones.
+- Tests de casos de uso.
+- Tests de persistencia.
+- Tests de atomicidad entre pedido y Outbox.
+- Tests de integración de Debezium y Kafka.
+- Tests de recuperación ante interrupciones del conector.
+- Tests de idempotencia cuando se incorporen consumidores.
+
+No considerar terminada una funcionalidad únicamente porque compila o arranca.
+
+## 13. Reglas para la implementación con IA
+
+- Leer primero el código y configuración existentes.
+- Respetar versiones y convenciones del repositorio.
+- No sobrescribir configuraciones sin justificación.
+- Implementar incrementalmente.
+- Explicar decisiones arquitectónicas relevantes.
+- No introducir patrones innecesarios.
+- Ejecutar tests después de cada etapa.
+- No inventar contratos de otros microservicios.
+- Consultar la documentación oficial de Spring, Apache Kafka, PostgreSQL y Debezium cuando sea necesario.
+
+**Criterio de aceptación:** un cliente puede crear y consultar un pedido. El pedido y su mensaje Outbox se persisten atómicamente. Debezium detecta el registro confirmado y lo publica en el topic Kafka correspondiente mediante Outbox Event Router. La publicación puede recuperarse después de una interrupción sin perder la capacidad de procesar el mensaje de forma idempotente.
