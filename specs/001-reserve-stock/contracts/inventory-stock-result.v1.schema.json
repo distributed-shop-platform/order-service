@@ -1,0 +1,25 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "title": "Inventory stock result v1 (PROVISIONAL)",
+  "description": "Resultado de Inventory publicado en inventory.events. Simulado por Order Service hasta que el equipo de Inventory lo confirme.",
+  "type": "object",
+  "required": ["messageId", "messageType", "schemaVersion", "correlationId", "causationId", "occurredAt", "payload"],
+  "properties": {
+    "messageId": { "type": "string", "format": "uuid" },
+    "messageType": { "enum": ["StockReserved", "StockRejected"] },
+    "schemaVersion": { "const": 1 },
+    "correlationId": { "type": "string", "format": "uuid", "description": "Id de la Saga." },
+    "causationId": { "type": "string", "format": "uuid", "description": "messageId del ReserveStock que responde." },
+    "occurredAt": { "type": "string", "format": "date-time" },
+    "payload": {
+      "type": "object",
+      "required": ["orderId"],
+      "properties": {
+        "orderId": { "type": "string", "format": "uuid" },
+        "reason": { "type": "string", "maxLength": 255, "description": "Solo en StockRejected." }
+      }
+    }
+  },
+  "if": { "properties": { "messageType": { "const": "StockRejected" } }, "required": ["messageType"] },
+  "then": { "properties": { "payload": { "required": ["orderId", "reason"] } } }
+}

@@ -1,0 +1,44 @@
+name: order-service
+
+services:
+  order-postgres:
+    image: postgres:18
+    environment:
+      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:?define it in .env}
+      DB_PASSWORD: ${DB_PASSWORD:?define it in .env}
+      DB_CDC_PASSWORD: ${DB_CDC_PASSWORD:?define it in .env}
+    command: >
+      postgres -c wal_level=logical -c max_replication_slots=4 -c max_wal_senders=4
+      -c max_slot_wal_keep_size=1GB
+    ports:
+      - "127.0.0.1:5433:5432"
+    volumes:
+      - order_postgres_data:/var/lib/postgresql
+      - ./docker/postgres/init.sh:/docker-entrypoint-initdb.d/init.sh:ro
+    healthcheck:
+      test: ["CMD", "pg_isready", "-h", "127.0.0.1", "-U", "order_app", "-d", "orderdb"]
+      interval: 5s
+      timeout: 3s
+      retries: 20
+    networks:
+      - distributed-shop
+    restart: unless-stopped
+
+  register-connector:
+    image: curlimages/curl:8.17.0
+    profiles: [connector]
+    environment:
+      DB_CDC_PASSWORD: ${DB_CDC_PASSWORD:?define it in .env}
+    volumes:
+      - ./debezium:/debezium:ro
+    entrypoint: ["sh", "/debezium/register.sh"]
+    networks:
+      - distributed-shop
+
+volumes:
+  order_postgres_data:
+
+networks:
+  distributed-shop:
+    name: distributed-shop-network
+    external: true

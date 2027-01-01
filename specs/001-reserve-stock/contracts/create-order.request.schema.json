@@ -1,0 +1,32 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "title": "CreateOrder request",
+  "description": "Cuerpo de POST /api/orders. La cabecera Idempotency-Key (1 a 100 caracteres) es obligatoria.",
+  "type": "object",
+  "required": ["customerId", "sellerId", "currency", "items"],
+  "additionalProperties": false,
+  "properties": {
+    "customerId": { "type": "string", "format": "uuid" },
+    "sellerId": { "type": "string", "format": "uuid" },
+    "currency": { "type": "string", "pattern": "^[A-Z]{3}$", "description": "ISO 4217; se valida contra la lista oficial en el dominio." },
+    "items": {
+      "type": "array",
+      "minItems": 1,
+      "items": {
+        "type": "object",
+        "required": ["productId", "quantity", "unitPrice"],
+        "additionalProperties": false,
+        "properties": {
+          "productId": { "type": "string", "format": "uuid" },
+          "quantity": { "type": "integer", "minimum": 1 },
+          "unitPrice": {
+            "type": "number",
+            "minimum": 0,
+            "multipleOf": 0.01,
+            "description": "Provisional: lo envía el cliente y no es confiable hasta que exista un catálogo."
+          }
+        }
+      }
+    }
+  }
+}
